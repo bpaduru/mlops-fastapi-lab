@@ -1,78 +1,114 @@
-from fastapi import FastAPI, status, HTTPException
-from pydantic import BaseModel
-from predict import predict_data
+import json
+from typing import Dict, List
 
+from fastapi import FastAPI, HTTPException, status
+from pydantic import BaseModel, Field
 
-app = FastAPI()
+from predict import MODEL_PATH, SPECIES, load_model, predict_with_proba
+
+METRICS_PATH = MODEL_PATH.parent / "metrics.json"
+
+app = FastAPI(title="Iris Classifier API", version="2.0.0")
+
 
 class IrisData(BaseModel):
-    """
-    Pydantic BaseModel representing iris flower measurements.
+    # measurements are in cm, each one has to be more than 0 and at most 10
+    sepal_length: float = Field(gt=0, le=10, examples=[5.1])
+    sepal_width: float = Field(gt=0, le=10, examples=[3.5])
+    petal_length: float = Field(gt=0, le=10, examples=[1.4])
+    petal_width: float = Field(gt=0, le=10, examples=[0.2])
 
-    Attributes:
-        petal_length (float): The length of the iris flower's petal in centimeters.
-        sepal_length (float): The length of the iris flower's sepal in centimeters.
-        petal_width (float): The width of the iris flower's petal in centimeters.
-        sepal_width (float): The width of the iris flower's sepal in centimeters.
-    """
-    petal_length: float
-    sepal_length: float
-    petal_width: float
-    sepal_width: float
 
 class IrisResponse(BaseModel):
-    response:int
+    response: int
+    species: str
+    probabilities: Dict[str, float]
+    warnings: List[str]
 
 
+class BatchRequest(BaseModel):
+    flowers: List[IrisData] = Field(min_length=1, max_length=100)
 
-"""Modern web apps use a technique named routing. This helps the user remember the URLs. 
-For instance, instead of having /booking.php they see /booking/. Instead of /account.asp?id=1234/ 
-they’d see /account/1234/."""
+
+class BatchResponse(BaseModel):
+    count: int
+    predictions: List[IrisResponse]
+
+
+def load_metrics():
+    if not METRICS_PATH.exists():
+        return None
+    with open(METRICS_PATH) as f:
+        return json.load(f)
+
+
+def to_features(flower):
+    # same order the model was trained on
+    return [flower.sepal_length, flower.sepal_width, flower.petal_length, flower.petal_width]
+
+
+def check_ranges(flower):
+    # warn if a value is outside the range seen in the training data
+    warnings = []
+    metrics = load_metrics()
+    if metrics is None:
+        return warnings
+    for name, (low, high) in metrics["feature_ranges"].items():
+        value = getattr(flower, name)
+        if value < low or value > high:
+            warnings.append(f"{name}={value} is outside the training range {low} to {high}")
+    return warnings
+
+
+def build_response(flower, class_id, probs):
+    return IrisResponse(
+        response=int(class_id),
+        species=SPECIES[int(class_id)],
+        probabilities={name: round(float(p), 4) for name, p in zip(SPECIES, probs)},
+        warnings=check_ranges(flower),
+    )
+
 
 @app.get("/", status_code=status.HTTP_200_OK)
 async def health_ping():
-    """Concurrent (multiple tasks can run simultaneously)"""
-    return {"status": "healthy"}
+    try:
+        load_model()
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail="model file not found, run train.py first")
+    return {"status": "healthy", "model_loaded": True}
+
+
+@app.get("/model/info")
+async def model_info():
+    metrics = load_metrics()
+    if metrics is None:
+        raise HTTPException(status_code=404, detail="metrics.json not found, run train.py first")
+    return metrics
+
 
 @app.post("/predict", response_model=IrisResponse)
 async def predict_iris(iris_features: IrisData):
-    """
-    Predict the iris flower species based on provided features.
-    This endpoint accepts iris flower measurements and returns the predicted species class.
-    Args:
-        iris_features (IrisData): An IrisData object containing:
-            - sepal_length (float): Length of the sepal in cm
-            - sepal_width (float): Width of the sepal in cm
-            - petal_length (float): Length of the petal in cm
-            - petal_width (float): Width of the petal in cm
-    Returns:
-        IrisResponse: A response object containing:
-            - response (int): The predicted iris species class (0, 1, or 2)
-    Raises:
-        HTTPException: Returns a 500 status code with error details if prediction fails.
-    Example:
-        POST /predict
-        {
-            "sepal_length": 5.1,
-            "sepal_width": 3.5,
-            "petal_length": 1.4,
-            "petal_width": 0.2
-        }
-        Response:
-        {
-            "response": 0
-        }
-    """
     try:
-        features = [[iris_features.sepal_length, iris_features.sepal_width,
-                    iris_features.petal_length, iris_features.petal_width]]
-
-        prediction = predict_data(features)
-        return IrisResponse(response=int(prediction[0]))
-    
+        classes, probs = predict_with_proba([to_features(iris_features)])
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail="model file not found, run train.py first")
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
-    
+    return build_response(iris_features, classes[0], probs[0])
 
 
-    
+@app.post("/predict/batch", response_model=BatchResponse)
+async def predict_batch(request: BatchRequest):
+    try:
+        features = [to_features(flower) for flower in request.flowers]
+        classes, probs = predict_with_proba(features)
+    except FileNotFoundError:
+        raise HTTPException(status_code=503, detail="model file not found, run train.py first")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    predictions = [
+        build_response(flower, c, p)
+        for flower, c, p in zip(request.flowers, classes, probs)
+    ]
+    return BatchResponse(count=len(predictions), predictions=predictions)

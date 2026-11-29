@@ -1,0 +1,26 @@
+{
+    "model_type": "DecisionTreeClassifier",
+    "max_depth": 3,
+    "train_rows": 105,
+    "test_rows": 45,
+    "test_accuracy": 0.9556,
+    "trained_at": "2026-11-29T14:51:31",
+    "feature_ranges": {
+        "sepal_length": [
+            4.3,
+            7.9
+        ],
+        "sepal_width": [
+            2.0,
+            4.1
+        ],
+        "petal_length": [
+            1.0,
+            6.9
+        ],
+        "petal_width": [
+            0.1,
+            2.5
+        ]
+    }
+}
