@@ -38,7 +38,7 @@ When I ran the original lab I found several problems in how the model is served,
 10. **Tests** (tests/test_api.py and pytest.ini). Nine pytest tests that call the API with FastAPI's TestClient and check the health check, predictions, warnings, validation errors, the batch endpoint and the model info endpoint.
 11. **requirements.txt** updated with the exact package versions I used.
 
-src/data.py and src/__init__.py are the same as the original.
+`src/data.py` and `src/__init__.py` are the same as the original.
 
 ## Project structure
 
